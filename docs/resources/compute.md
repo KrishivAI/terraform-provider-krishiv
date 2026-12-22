@@ -23,6 +23,8 @@ resource "krishiv_compute" "example" {
 - `kind`, `backend` (optional): changing a configured one replaces the compute.
 - `profile`, `engine_setting`, `idle_timeout`, `url`, `flight_sql_url`, `trusts_install_root` (optional): changed in place.
   The API does not return `url` and `flight_sql_url`, so a change made outside this configuration is not seen.
+  Removing `flight_sql_url` clears it. The API cannot clear `url`, so removing it from a compute that is not being
+  replaced is an error.
 
 ## Attributes
 

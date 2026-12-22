@@ -4,6 +4,8 @@
 
 package api
 
+import "encoding/json"
+
 // The paths of the operations the provider calls.
 const (
 	PathWorkspaces            = "/api/v1/org/workspaces"
@@ -131,13 +133,15 @@ type ComputeLimits struct {
 
 // Operation is the schema of that name in openapi.json.
 type Operation struct {
-	CreatedAt  string       `json:"created_at"`
-	FinishedAt *string      `json:"finished_at,omitempty"`
-	ID         string       `json:"id"`
-	Kind       string       `json:"kind"`
-	Result     *ResourceRef `json:"result,omitempty"`
-	State      string       `json:"state"`
-	Target     ResourceRef  `json:"target"`
+	CreatedAt  string          `json:"created_at"`
+	Error      json.RawMessage `json:"error,omitempty"`
+	FinishedAt *string         `json:"finished_at,omitempty"`
+	ID         string          `json:"id"`
+	Kind       string          `json:"kind"`
+	Progress   json.RawMessage `json:"progress,omitempty"`
+	Result     *ResourceRef    `json:"result,omitempty"`
+	State      string          `json:"state"`
+	Target     ResourceRef     `json:"target"`
 }
 
 // ResourceRef is the schema of that name in openapi.json.

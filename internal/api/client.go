@@ -24,6 +24,8 @@ import (
 type Client struct {
 	base, token string
 	http        *http.Client
+	// WaitLimit is the longest Wait watches one operation.
+	WaitLimit time.Duration
 }
 
 // New returns a client for the installation at base.
@@ -33,8 +35,9 @@ func New(base, token string) (*Client, error) {
 		return nil, fmt.Errorf("the endpoint %q is not an http or https URL", base)
 	}
 	return &Client{
-		base:  strings.TrimRight(base, "/"),
-		token: token,
+		base:      strings.TrimRight(base, "/"),
+		token:     token,
+		WaitLimit: 30 * time.Minute,
 		// Following a redirect would send the token to wherever it points.
 		http: &http.Client{
 			Timeout:       90 * time.Second,
@@ -76,7 +79,8 @@ func Fill(path string, values ...string) (string, error) {
 
 // Do calls one operation and reads the answer into out, which may be nil. It returns
 // the answer's ETag, for the If-Match of a later change. A POST carries an
-// Idempotency-Key, the same one on each of its attempts.
+// Idempotency-Key, the same one on each of its attempts. A GET or POST whose answer is
+// lost is sent again; a PATCH or DELETE is not, as its If-Match may no longer hold.
 func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out any) (string, error) {
 	var body []byte
 	if in != nil {
@@ -103,13 +107,20 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 			req.Header.Set("If-Match", ifMatch)
 		}
 		res, err := c.http.Do(req)
-		if err != nil {
-			return "", err
+		var data []byte
+		if err == nil {
+			data, err = io.ReadAll(res.Body)
+			res.Body.Close()
 		}
-		data, err := io.ReadAll(res.Body)
-		res.Body.Close()
 		if err != nil {
-			return "", err
+			again := method == http.MethodGet || method == http.MethodPost
+			if !again || attempt >= 3 || ctx.Err() != nil {
+				return "", err
+			}
+			if err := sleep(ctx, time.Duration(attempt)*time.Second); err != nil {
+				return "", err
+			}
+			continue
 		}
 		// 429 says the request was not run, so it is safe to send again.
 		if res.StatusCode == http.StatusTooManyRequests && attempt < 5 {
@@ -141,14 +152,21 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 	}
 }
 
-// Wait waits for an operation of the organization to end.
+// Wait waits for an operation of the organization to end, for WaitLimit at most.
 func (c *Client) Wait(ctx context.Context, op Operation) error {
+	ctx, cancel := context.WithTimeout(ctx, c.WaitLimit)
+	defer cancel()
 	for {
 		switch op.State {
 		case "succeeded":
 			return nil
 		case "failed", "cancelled":
-			return fmt.Errorf("operation %s %s", op.ID, op.State)
+			var why struct{ Code, Message string }
+			_ = json.Unmarshal(op.Error, &why) // absent, or of another shape, leaves both empty
+			if why.Code == "" && why.Message == "" {
+				return fmt.Errorf("operation %s %s", op.ID, op.State)
+			}
+			return fmt.Errorf("operation %s %s: %s: %s", op.ID, op.State, why.Code, why.Message)
 		}
 		path, err := Fill(PathOperationsItem, op.ID)
 		if err != nil {
@@ -157,12 +175,12 @@ func (c *Client) Wait(ctx context.Context, op Operation) error {
 		asked := time.Now()
 		// The server holds the answer until the operation ends or the seconds pass.
 		if _, err := c.Do(ctx, http.MethodGet, path+"?wait_seconds=30", "", nil, &op); err != nil {
-			return err
+			return fmt.Errorf("waiting for operation %s, last seen %s: %w", op.ID, op.State, err)
 		}
 		// A server that answers at once must not be asked in a tight loop.
 		if op.State != "succeeded" && time.Since(asked) < time.Second {
 			if err := sleep(ctx, time.Second); err != nil {
-				return err
+				return fmt.Errorf("waiting for operation %s, last seen %s: %w", op.ID, op.State, err)
 			}
 		}
 	}

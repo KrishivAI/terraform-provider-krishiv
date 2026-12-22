@@ -4,10 +4,12 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KrishivAI/terraform-provider-krishiv/internal/api"
 )
@@ -62,5 +64,54 @@ func TestWaitReportsAFailedOperation(t *testing.T) {
 	err := c.Wait(context.Background(), api.Operation{ID: "op_1", State: "running"})
 	if err == nil || !strings.Contains(err.Error(), "op_1 failed") {
 		t.Fatalf("want the failed operation, got %v", err)
+	}
+}
+
+func TestPostWithALostAnswerIsSentAgain(t *testing.T) {
+	var keys []string
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if len(keys) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	if _, err := c.Do(context.Background(), http.MethodPost, "/x", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || keys[0] != keys[1] {
+		t.Fatalf("want one key on two attempts, got %q", keys)
+	}
+}
+
+func TestPatchWithALostAnswerIsNotSentAgain(t *testing.T) {
+	attempts := 0
+	c := client(t, func(http.ResponseWriter, *http.Request) {
+		attempts++
+		panic(http.ErrAbortHandler)
+	})
+	if _, err := c.Do(context.Background(), http.MethodPatch, "/x", `"1"`, nil, nil); err == nil || attempts != 1 {
+		t.Fatalf("want an error after 1 attempt, got %v after %d", err, attempts)
+	}
+}
+
+func TestWaitGivesTheReasonOfAFailure(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"op_1","state":"failed","error":{"code":"quota","message":"no room"}}`))
+	})
+	err := c.Wait(context.Background(), api.Operation{ID: "op_1", State: "running"})
+	if err == nil || !strings.Contains(err.Error(), "quota: no room") {
+		t.Fatalf("want the reason, got %v", err)
+	}
+}
+
+func TestWaitStopsAtItsLimit(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"op_1","state":"running"}`))
+	})
+	c.WaitLimit = 50 * time.Millisecond
+	err := c.Wait(context.Background(), api.Operation{ID: "op_1", State: "running"})
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "op_1, last seen running") {
+		t.Fatalf("want the deadline, got %v", err)
 	}
 }

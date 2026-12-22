@@ -64,6 +64,26 @@ func (r *compute) Schema(_ context.Context, _ resource.SchemaRequest, resp *reso
 	}}
 }
 
+// ModifyPlan refuses to take `url` away from a compute that stays: the API cannot
+// clear it, and leaving it out of a change would keep it on the server unseen.
+func (r *compute) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var plan, state computeModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	replaced := !plan.WorkspaceID.Equal(state.WorkspaceID) || !plan.Name.Equal(state.Name) ||
+		!plan.Size.Equal(state.Size) || !plan.Kind.Equal(state.Kind) || !plan.Backend.Equal(state.Backend)
+	if !replaced && !state.URL.IsNull() && plan.URL.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("url"), "url cannot be removed",
+			"The API cannot clear a compute's url. Keep it, change it, or replace the compute.")
+	}
+}
+
 func (r *compute) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = client(req.ProviderData, &resp.Diagnostics)
 }
@@ -174,7 +194,15 @@ func (r *compute) Update(ctx context.Context, req resource.UpdateRequest, resp *
 	item, err := r.item(plan)
 	var got api.Compute
 	if err == nil {
-		err = change(ctx, r.client, http.MethodPatch, item, body, &got)
+		var sent any = body
+		if plan.FlightSQLURL.IsNull() && !state.FlightSQLURL.IsNull() {
+			// Only an explicit null clears it, and the outer field wins over the omitted one.
+			sent = struct {
+				api.ComputePatch
+				FlightSQLURL *string `json:"flight_sql_url"`
+			}{ComputePatch: body}
+		}
+		err = change(ctx, r.client, http.MethodPatch, item, sent, &got)
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Changing the compute", err.Error())

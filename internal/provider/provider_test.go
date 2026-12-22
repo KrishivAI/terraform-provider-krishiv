@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ type fake struct {
 	mu      sync.Mutex
 	objects map[string]map[string]any // by item path
 	next    int
+	patches []map[string]any
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +93,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", etag)
 		answer(200, object)
 	case http.MethodPatch:
+		f.patches = append(f.patches, sent)
 		for k, v := range sent {
 			object[k] = v
 		}
@@ -155,4 +158,45 @@ resource "krishiv_compute" "c" {
 			t.Errorf("%s is left after destroy", path)
 		}
 	}
+}
+
+func TestRemovingAnAddress(t *testing.T) {
+	api := &fake{objects: map[string]map[string]any{}}
+	server := httptest.NewServer(api)
+	defer server.Close()
+	config := func(addresses string) string {
+		return fmt.Sprintf(`
+provider "krishiv" {
+  endpoint = %q
+  token    = "secret"
+}
+resource "krishiv_compute" "c" {
+  workspace_id = "ws_1"
+  name         = "main"
+  size         = "small"
+  %s
+}`, server.URL, addresses)
+	}
+	url := `url = "sc://one"`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
+			"krishiv": providerserver.NewProtocol6WithError(provider.New("test")()),
+		},
+		Steps: []resource.TestStep{
+			{Config: config(url + "\n  flight_sql_url = \"grpc://two\"")},
+			{Config: config(url), Check: func(*terraform.State) error {
+				api.mu.Lock()
+				defer api.mu.Unlock()
+				if len(api.patches) == 0 {
+					return fmt.Errorf("no change was sent")
+				}
+				last := api.patches[len(api.patches)-1]
+				if v, sent := last["flight_sql_url"]; !sent || v != nil {
+					return fmt.Errorf("want flight_sql_url sent as null, got %v", last)
+				}
+				return nil
+			}},
+			{Config: config(""), ExpectError: regexp.MustCompile("url cannot be removed")},
+		},
+	})
 }
