@@ -71,7 +71,9 @@ type Compute struct {
 	IdleTimeout       *int64        `json:"idle_timeout,omitempty"`
 	Kind              string        `json:"kind"`
 	Limits            ComputeLimits `json:"limits"`
+	Mode              string        `json:"mode"`
 	Name              string        `json:"name"`
+	Pinned            []string      `json:"pinned"`
 	Privileges        []string      `json:"privileges"`
 	Profile           string        `json:"profile"`
 	QueuedQueries     *int64        `json:"queued_queries,omitempty"`
@@ -95,6 +97,7 @@ type ComputeCreate struct {
 	IdleTimeout       *int64         `json:"idle_timeout,omitempty"`
 	Kind              *string        `json:"kind,omitempty"`
 	Limits            *ComputeLimits `json:"limits,omitempty"`
+	Mode              *string        `json:"mode,omitempty"`
 	Name              string         `json:"name"`
 	Profile           *string        `json:"profile,omitempty"`
 	Size              string         `json:"size"`
@@ -108,6 +111,8 @@ type ComputePatch struct {
 	FlightSQLURL      *string        `json:"flight_sql_url,omitempty"`
 	IdleTimeout       *int64         `json:"idle_timeout,omitempty"`
 	Limits            *ComputeLimits `json:"limits,omitempty"`
+	Mode              *string        `json:"mode,omitempty"`
+	Pinned            []string       `json:"pinned,omitempty"`
 	Profile           *string        `json:"profile,omitempty"`
 	TrustsInstallRoot *bool          `json:"trusts_install_root,omitempty"`
 	URL               *string        `json:"url,omitempty"`
@@ -116,6 +121,8 @@ type ComputePatch struct {
 // ComputeLimits is the schema of that name in openapi.json.
 type ComputeLimits struct {
 	Concurrency         *int64 `json:"concurrency,omitempty"`
+	MaxQueued           *int64 `json:"max_queued,omitempty"`
+	MaxQueuedTimeS      *int64 `json:"max_queued_time_s,omitempty"`
 	MemoryPerQueryBytes *int64 `json:"memory_per_query_bytes,omitempty"`
 	ResultBytes         *int64 `json:"result_bytes,omitempty"`
 	ScanBytes           *int64 `json:"scan_bytes,omitempty"`
