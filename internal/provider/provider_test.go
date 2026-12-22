@@ -3,6 +3,7 @@
 package provider_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/KrishivAI/terraform-provider-krishiv/internal/provider"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
@@ -198,6 +200,57 @@ resource "krishiv_compute" "c" {
 	})
 	if api.objects[item]["id"] != "id_other" {
 		t.Errorf("the other compute was touched: %v", api.objects[item])
+	}
+}
+
+// The refresh of a replaced compute says why it leaves the state. The testing
+// library has no check for warnings, so the provider is asked directly.
+func TestReplacedComputeWarns(t *testing.T) {
+	api := &fake{objects: map[string]map[string]any{"/api/v1/w/ws_1/computes/main": {"id": "id_other", "version": 1}}}
+	server := httptest.NewServer(api)
+	defer server.Close()
+	t.Setenv("KRISHIV_ENDPOINT", server.URL)
+	t.Setenv("KRISHIV_TOKEN", "secret")
+	ctx := context.Background()
+	p, err := providerserver.NewProtocol6WithError(provider.New("test")())()
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas, err := p.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An object of the schema's type with the given strings and every other value null.
+	value := func(of *tfprotov6.Schema, set map[string]string) *tfprotov6.DynamicValue {
+		typ := of.ValueType().(tftypes.Object)
+		values := map[string]tftypes.Value{}
+		for name, at := range typ.AttributeTypes {
+			values[name] = tftypes.NewValue(at, nil)
+			if v, ok := set[name]; ok {
+				values[name] = tftypes.NewValue(at, v)
+			}
+		}
+		made, err := tfprotov6.NewDynamicValue(typ, tftypes.NewValue(typ, values))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &made
+	}
+	configured, err := p.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{Config: value(schemas.Provider, nil)})
+	if err != nil || len(configured.Diagnostics) != 0 {
+		t.Fatalf("configure: %v %v", err, configured)
+	}
+	read, err := p.ReadResource(ctx, &tfprotov6.ReadResourceRequest{
+		TypeName: "krishiv_compute",
+		CurrentState: value(schemas.ResourceSchemas["krishiv_compute"],
+			map[string]string{"id": "id_1", "workspace_id": "ws_1", "name": "main"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Diagnostics) != 1 || read.Diagnostics[0].Severity != tfprotov6.DiagnosticSeverityWarning ||
+		read.Diagnostics[0].Summary != "The compute was replaced outside Terraform" {
+		t.Fatalf("want the one warning, got %v", read.Diagnostics)
 	}
 }
 

@@ -95,10 +95,11 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 		}
 	}
 	key := rand.Text()
-	// Lost answers and 429s are counted apart, so that neither uses up the other's tries.
-	lost, limited := 0, 0
+	// Lost answers, 429s and running attempts are counted apart, so that none uses up
+	// another's tries or lengthens its pauses.
+	lost, limited, running := 0, 0, 0
 	var runningSince time.Time
-	for attempt := 1; ; attempt++ {
+	for {
 		req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 		if err != nil {
 			return "", err
@@ -159,7 +160,8 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 					runningSince = time.Now()
 				}
 				if time.Since(runningSince) < c.retryFor {
-					if err := sleep(ctx, min(c.retryStep*time.Duration(attempt), 10*time.Second)); err != nil {
+					running++
+					if err := sleep(ctx, min(c.retryStep*time.Duration(running), 10*time.Second)); err != nil {
 						return "", err
 					}
 					continue

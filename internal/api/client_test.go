@@ -65,7 +65,9 @@ func TestPostWaitsForItsFirstAttempt(t *testing.T) {
 }
 
 func TestPostStopsWaitingForItsFirstAttempt(t *testing.T) {
-	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+	var keys []string
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write([]byte(`{"error":{"code":"conflict","message":"A request with this Idempotency-Key is still running."}}`))
 	})
@@ -74,6 +76,10 @@ func TestPostStopsWaitingForItsFirstAttempt(t *testing.T) {
 	_, err := c.Do(context.Background(), http.MethodPost, "/x", "", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "409") {
 		t.Fatalf("want the 409, got %v", err)
+	}
+	// Time is the bound, not a count of attempts.
+	if len(keys) <= 10 || keys[0] != keys[len(keys)-1] {
+		t.Fatalf("want one key on more than 10 attempts, got %d", len(keys))
 	}
 }
 
