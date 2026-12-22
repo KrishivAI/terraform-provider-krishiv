@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -138,8 +139,26 @@ func (r *compute) Create(ctx context.Context, req resource.CreateRequest, resp *
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
+// item is the compute's path. The API looks a compute up by its name.
 func (r *compute) item(m computeModel) (string, error) {
-	return api.Fill(api.PathComputesItem, m.WorkspaceID.ValueString(), m.ID.ValueString())
+	return api.Fill(api.PathComputesItem, m.WorkspaceID.ValueString(), m.Name.ValueString())
+}
+
+var errAnother = errors.New("another compute now has this name; the one in the state was deleted")
+
+// changeSame changes or deletes the compute of the path only while it still has the
+// id: a compute deleted and made again under the same name is a different object.
+func (r *compute) changeSame(ctx context.Context, method, item string, id types.String, in, out any) error {
+	var got api.Compute
+	etag, err := r.client.Do(ctx, http.MethodGet, item, "", nil, &got)
+	if err != nil {
+		return err
+	}
+	if got.ID != id.ValueString() {
+		return errAnother
+	}
+	_, err = r.client.Do(ctx, method, item, etag, in, out)
+	return err
 }
 
 func (r *compute) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -154,7 +173,8 @@ func (r *compute) Read(ctx context.Context, req resource.ReadRequest, resp *reso
 		_, err = r.client.Do(ctx, http.MethodGet, item, "", nil, &got)
 	}
 	switch {
-	case api.NotFound(err):
+	// An imported compute has no id in the state yet.
+	case api.NotFound(err) || err == nil && !state.ID.IsNull() && got.ID != state.ID.ValueString():
 		resp.State.RemoveResource(ctx)
 	case err != nil:
 		resp.Diagnostics.AddError("Reading the compute", err.Error())
@@ -202,7 +222,7 @@ func (r *compute) Update(ctx context.Context, req resource.UpdateRequest, resp *
 				FlightSQLURL *string `json:"flight_sql_url"`
 			}{ComputePatch: body}
 		}
-		err = change(ctx, r.client, http.MethodPatch, item, sent, &got)
+		err = r.changeSame(ctx, http.MethodPatch, item, state.ID, sent, &got)
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Changing the compute", err.Error())
@@ -220,19 +240,19 @@ func (r *compute) Delete(ctx context.Context, req resource.DeleteRequest, resp *
 	}
 	item, err := r.item(state)
 	if err == nil {
-		err = change(ctx, r.client, http.MethodDelete, item, nil, nil)
+		err = r.changeSame(ctx, http.MethodDelete, item, state.ID, nil, nil)
 	}
-	if err != nil && !api.NotFound(err) {
+	if err != nil && !api.NotFound(err) && !errors.Is(err, errAnother) {
 		resp.Diagnostics.AddError("Deleting the compute", err.Error())
 	}
 }
 
 func (r *compute) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	workspace, id, ok := strings.Cut(req.ID, "/")
-	if !ok || workspace == "" || id == "" {
-		resp.Diagnostics.AddError("Importing a compute", "the id is <workspace id>/<compute id>")
+	workspace, name, ok := strings.Cut(req.ID, "/")
+	if !ok || workspace == "" || name == "" {
+		resp.Diagnostics.AddError("Importing a compute", "the id is <workspace id>/<compute name>")
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("workspace_id"), workspace)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), name)...)
 }

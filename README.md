@@ -4,7 +4,7 @@ Resources: `krishiv_workspace`, `krishiv_team`, `krishiv_service_principal`, `kr
 An example is in [examples/main.tf](examples/main.tf). Jobs follow once the API serves them.
 
 Set `endpoint` and `token` in the provider block, or `KRISHIV_ENDPOINT` and `KRISHIV_TOKEN`.
-Import a compute as `<workspace id>/<compute id>`, the others by id.
+Import a compute as `<workspace id>/<compute name>`, the others by id.
 
 ## Develop
 

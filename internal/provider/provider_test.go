@@ -58,8 +58,10 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.next++
 		id := fmt.Sprintf("id_%d", f.next)
 		object := map[string]any{"id": id, "version": 1}
+		key := id
 		if strings.HasSuffix(r.URL.Path, "/computes") {
-			for k, v := range map[string]any{"kind": "local", "backend": "docker", "profile": "default",
+			key = sent["name"].(string) // the API looks a compute up by name, not by id
+			for k, v := range map[string]any{"kind": "shared", "backend": "docker", "profile": "sql",
 				"engine_setting": "stable", "idle_timeout": 600, "trusts_install_root": false} {
 				object[k] = v
 			}
@@ -69,7 +71,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				object[k] = v
 			}
 		}
-		f.objects[r.URL.Path+"/"+id] = object
+		f.objects[r.URL.Path+"/"+key] = object
 		if strings.HasSuffix(r.URL.Path, "/workspaces") {
 			object["state"] = "active"
 			answer(202, map[string]any{"id": "op_1", "state": "running", "target": map[string]string{"id": id}})
@@ -132,7 +134,7 @@ resource "krishiv_compute" "c" {
 	steps := []resource.TestStep{
 		{Config: config("one", 600), Check: resource.ComposeTestCheckFunc(
 			resource.TestCheckResourceAttrSet("krishiv_workspace.w", "id"),
-			resource.TestCheckResourceAttr("krishiv_compute.c", "kind", "local"),
+			resource.TestCheckResourceAttr("krishiv_compute.c", "kind", "shared"),
 		)},
 		{Config: config("two", 900), Check: resource.ComposeTestCheckFunc(
 			resource.TestCheckResourceAttr("krishiv_team.t", "name", "two"),
@@ -145,7 +147,7 @@ resource "krishiv_compute" "c" {
 	steps = append(steps, resource.TestStep{ResourceName: "krishiv_compute.c", ImportState: true, ImportStateVerify: true,
 		ImportStateIdFunc: func(s *terraform.State) (string, error) {
 			c := s.RootModule().Resources["krishiv_compute.c"]
-			return c.Primary.Attributes["workspace_id"] + "/" + c.Primary.ID, nil
+			return c.Primary.Attributes["workspace_id"] + "/" + c.Primary.Attributes["name"], nil
 		}})
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
@@ -157,6 +159,40 @@ resource "krishiv_compute" "c" {
 		if object["state"] != "deleted" {
 			t.Errorf("%s is left after destroy", path)
 		}
+	}
+}
+
+// A compute deleted and made again under the same name is not the one in the state.
+func TestReplacedCompute(t *testing.T) {
+	api := &fake{objects: map[string]map[string]any{}}
+	server := httptest.NewServer(api)
+	defer server.Close()
+	config := fmt.Sprintf(`
+provider "krishiv" {
+  endpoint = %q
+  token    = "secret"
+}
+resource "krishiv_compute" "c" {
+  workspace_id = "ws_1"
+  name         = "main"
+  size         = "small"
+}`, server.URL)
+	const item = "/api/v1/w/ws_1/computes/main"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
+			"krishiv": providerserver.NewProtocol6WithError(provider.New("test")()),
+		},
+		Steps: []resource.TestStep{
+			{Config: config},
+			{Config: config, PlanOnly: true, ExpectNonEmptyPlan: true, PreConfig: func() {
+				api.mu.Lock()
+				defer api.mu.Unlock()
+				api.objects[item]["id"] = "id_other"
+			}},
+		},
+	})
+	if api.objects[item]["id"] != "id_other" {
+		t.Errorf("the other compute was touched: %v", api.objects[item])
 	}
 }
 

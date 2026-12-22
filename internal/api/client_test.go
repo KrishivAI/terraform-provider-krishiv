@@ -44,6 +44,38 @@ func TestPostIsSentAgainAfter429(t *testing.T) {
 	}
 }
 
+func TestPostWaitsForItsFirstAttempt(t *testing.T) {
+	var keys []string
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if len(keys) == 1 {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"conflict","message":"A request with this Idempotency-Key is still running."}}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	api.NoRetryPause(c)
+	if _, err := c.Do(context.Background(), http.MethodPost, "/x", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || keys[0] != keys[1] {
+		t.Fatalf("want one key on two attempts, got %q", keys)
+	}
+}
+
+func TestPostDoesNotRepeatAnotherConflict(t *testing.T) {
+	attempts := 0
+	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"code":"conflict","message":"The name is taken."}}`))
+	})
+	if _, err := c.Do(context.Background(), http.MethodPost, "/x", "", nil, nil); err == nil || attempts != 1 {
+		t.Fatalf("want an error after 1 attempt, got %v after %d", err, attempts)
+	}
+}
+
 func TestPostGivesUpAfterFiveAttempts(t *testing.T) {
 	attempts := 0
 	c := client(t, func(w http.ResponseWriter, _ *http.Request) {

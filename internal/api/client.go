@@ -26,6 +26,8 @@ type Client struct {
 	http        *http.Client
 	// WaitLimit is the longest Wait watches one operation.
 	WaitLimit time.Duration
+	// retryStep is the pause, times the attempt, before a POST that still runs is asked again.
+	retryStep time.Duration
 }
 
 // New returns a client for the installation at base.
@@ -38,6 +40,7 @@ func New(base, token string) (*Client, error) {
 		base:      strings.TrimRight(base, "/"),
 		token:     token,
 		WaitLimit: 30 * time.Minute,
+		retryStep: time.Second,
 		// Following a redirect would send the token to wherever it points.
 		http: &http.Client{
 			Timeout:       90 * time.Second,
@@ -141,6 +144,15 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 				} `json:"error"`
 			}
 			_ = json.Unmarshal(data, &wrapped) // a proxy's page leaves both empty
+			// The first attempt of this POST still runs. A name conflict is also a 409, so
+			// only the answer that names the key is waited out.
+			if res.StatusCode == http.StatusConflict && method == http.MethodPost && attempt < 10 &&
+				strings.Contains(wrapped.Error.Message, "Idempotency-Key") {
+				if err := sleep(ctx, c.retryStep*time.Duration(attempt)); err != nil {
+					return "", err
+				}
+				continue
+			}
 			return "", &Error{res.StatusCode, wrapped.Error.Code, wrapped.Error.Message}
 		}
 		if out != nil {
