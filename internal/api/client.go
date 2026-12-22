@@ -204,7 +204,8 @@ func (c *Client) Wait(ctx context.Context, op Operation) error {
 			return fmt.Errorf("waiting for operation %s, last seen %s: %w", op.ID, op.State, err)
 		}
 		// A server that answers at once must not be asked in a tight loop.
-		if op.State != "succeeded" && time.Since(asked) < time.Second {
+		ended := op.State == "succeeded" || op.State == "failed" || op.State == "cancelled"
+		if !ended && time.Since(asked) < time.Second {
 			if err := sleep(ctx, time.Second); err != nil {
 				return fmt.Errorf("waiting for operation %s, last seen %s: %w", op.ID, op.State, err)
 			}

@@ -81,7 +81,8 @@ func (r *compute) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest
 		!plan.Size.Equal(state.Size) || !plan.Kind.Equal(state.Kind) || !plan.Backend.Equal(state.Backend)
 	if !replaced && !state.URL.IsNull() && plan.URL.IsNull() {
 		resp.Diagnostics.AddAttributeError(path.Root("url"), "url cannot be removed",
-			"The API cannot clear a compute's url. Keep it, change it, or replace the compute.")
+			"The API cannot clear a compute's url. Keep it or change it. To drop it, remove the resource from the "+
+				"configuration, apply, and add it back without url; -replace does not get past this error.")
 	}
 }
 
