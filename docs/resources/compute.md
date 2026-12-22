@@ -1,0 +1,33 @@
+---
+page_title: "krishiv_compute Resource"
+description: |-
+  A compute of a workspace.
+---
+
+# krishiv_compute
+
+A compute of a workspace.
+
+```terraform
+resource "krishiv_compute" "example" {
+  workspace_id = krishiv_workspace.example.id
+  name         = "main"
+  size         = "small"
+  idle_timeout = 900
+}
+```
+
+## Arguments
+
+- `workspace_id`, `name`, `size` (required): changing one replaces the compute.
+- `kind`, `backend` (optional): changing a configured one replaces the compute.
+- `profile`, `engine_setting`, `idle_timeout`, `url`, `flight_sql_url`, `trusts_install_root` (optional): changed in place.
+  The API does not return `url` and `flight_sql_url`, so a change made outside this configuration is not seen.
+
+## Attributes
+
+- `id`: the id.
+
+## Import
+
+`tofu import krishiv_compute.example <workspace id>/<compute id>`

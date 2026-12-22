@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package api_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/KrishivAI/terraform-provider-krishiv/internal/api"
+)
+
+func client(t *testing.T, handler http.HandlerFunc) *api.Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	c, err := api.New(server.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestPostIsSentAgainAfter429(t *testing.T) {
+	var keys []string
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if len(keys) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	if _, err := c.Do(context.Background(), http.MethodPost, "/x", "", api.Named{Name: "a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+		t.Fatalf("want one key on two attempts, got %q", keys)
+	}
+}
+
+func TestPostGivesUpAfterFiveAttempts(t *testing.T) {
+	attempts := 0
+	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err := c.Do(context.Background(), http.MethodPost, "/x", "", nil, nil)
+	if err == nil || attempts != 5 {
+		t.Fatalf("want an error after 5 attempts, got %v after %d", err, attempts)
+	}
+}
+
+func TestWaitReportsAFailedOperation(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"op_1","state":"failed"}`))
+	})
+	err := c.Wait(context.Background(), api.Operation{ID: "op_1", State: "running"})
+	if err == nil || !strings.Contains(err.Error(), "op_1 failed") {
+		t.Fatalf("want the failed operation, got %v", err)
+	}
+}

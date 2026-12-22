@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 // fake answers as the API does for the four resources: ids, ETags checked on every
@@ -138,6 +139,11 @@ resource "krishiv_compute" "c" {
 	for _, name := range []string{"krishiv_workspace.w", "krishiv_team.t", "krishiv_service_principal.s"} {
 		steps = append(steps, resource.TestStep{ResourceName: name, ImportState: true, ImportStateVerify: true})
 	}
+	steps = append(steps, resource.TestStep{ResourceName: "krishiv_compute.c", ImportState: true, ImportStateVerify: true,
+		ImportStateIdFunc: func(s *terraform.State) (string, error) {
+			c := s.RootModule().Resources["krishiv_compute.c"]
+			return c.Primary.Attributes["workspace_id"] + "/" + c.Primary.ID, nil
+		}})
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
 			"krishiv": providerserver.NewProtocol6WithError(provider.New("test")()),
