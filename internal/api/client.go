@@ -26,8 +26,9 @@ type Client struct {
 	http        *http.Client
 	// WaitLimit is the longest Wait watches one operation.
 	WaitLimit time.Duration
-	// retryStep is the pause, times the attempt, before a POST that still runs is asked again.
-	retryStep time.Duration
+	// retryStep is the pause, times the attempt, before a POST that still runs is asked
+	// again, and retryFor the longest it is asked for.
+	retryStep, retryFor time.Duration
 }
 
 // New returns a client for the installation at base.
@@ -41,6 +42,7 @@ func New(base, token string) (*Client, error) {
 		token:     token,
 		WaitLimit: 30 * time.Minute,
 		retryStep: time.Second,
+		retryFor:  2 * time.Minute,
 		// Following a redirect would send the token to wherever it points.
 		http: &http.Client{
 			Timeout:       90 * time.Second,
@@ -93,6 +95,9 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 		}
 	}
 	key := rand.Text()
+	// Lost answers and 429s are counted apart, so that neither uses up the other's tries.
+	lost, limited := 0, 0
+	var runningSince time.Time
 	for attempt := 1; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 		if err != nil {
@@ -117,19 +122,21 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 		}
 		if err != nil {
 			again := method == http.MethodGet || method == http.MethodPost
-			if !again || attempt >= 3 || ctx.Err() != nil {
+			lost++
+			if !again || lost >= 3 || ctx.Err() != nil {
 				return "", err
 			}
-			if err := sleep(ctx, time.Duration(attempt)*time.Second); err != nil {
+			if err := sleep(ctx, time.Duration(lost)*time.Second); err != nil {
 				return "", err
 			}
 			continue
 		}
 		// 429 says the request was not run, so it is safe to send again.
-		if res.StatusCode == http.StatusTooManyRequests && attempt < 5 {
+		if res.StatusCode == http.StatusTooManyRequests && limited < 4 {
+			limited++
 			seconds, err := strconv.Atoi(res.Header.Get("Retry-After"))
 			if err != nil {
-				seconds = attempt
+				seconds = limited
 			}
 			if err := sleep(ctx, time.Duration(min(seconds, 60))*time.Second); err != nil {
 				return "", err
@@ -146,12 +153,17 @@ func (c *Client) Do(ctx context.Context, method, path, ifMatch string, in, out a
 			_ = json.Unmarshal(data, &wrapped) // a proxy's page leaves both empty
 			// The first attempt of this POST still runs. A name conflict is also a 409, so
 			// only the answer that names the key is waited out.
-			if res.StatusCode == http.StatusConflict && method == http.MethodPost && attempt < 10 &&
+			if res.StatusCode == http.StatusConflict && method == http.MethodPost &&
 				strings.Contains(wrapped.Error.Message, "Idempotency-Key") {
-				if err := sleep(ctx, c.retryStep*time.Duration(attempt)); err != nil {
-					return "", err
+				if runningSince.IsZero() {
+					runningSince = time.Now()
 				}
-				continue
+				if time.Since(runningSince) < c.retryFor {
+					if err := sleep(ctx, min(c.retryStep*time.Duration(attempt), 10*time.Second)); err != nil {
+						return "", err
+					}
+					continue
+				}
 			}
 			return "", &Error{res.StatusCode, wrapped.Error.Code, wrapped.Error.Message}
 		}

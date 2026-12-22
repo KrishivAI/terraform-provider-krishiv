@@ -26,6 +26,8 @@ type fake struct {
 	objects map[string]map[string]any // by item path
 	next    int
 	patches []map[string]any
+	// swapAfterGet names an item that becomes another object after it is next read.
+	swapAfterGet string
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +96,9 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		w.Header().Set("ETag", etag)
 		answer(200, object)
+		if r.URL.Path == f.swapAfterGet {
+			object["id"], f.swapAfterGet = "id_other", ""
+		}
 	case http.MethodPatch:
 		f.patches = append(f.patches, sent)
 		for k, v := range sent {
@@ -193,6 +198,40 @@ resource "krishiv_compute" "c" {
 	})
 	if api.objects[item]["id"] != "id_other" {
 		t.Errorf("the other compute was touched: %v", api.objects[item])
+	}
+}
+
+// The compute is replaced between the refresh and the delete of a destroy.
+func TestDestroyLeavesAReplacedCompute(t *testing.T) {
+	api := &fake{objects: map[string]map[string]any{}}
+	server := httptest.NewServer(api)
+	defer server.Close()
+	config := fmt.Sprintf(`
+provider "krishiv" {
+  endpoint = %q
+  token    = "secret"
+}
+resource "krishiv_compute" "c" {
+  workspace_id = "ws_1"
+  name         = "main"
+  size         = "small"
+}`, server.URL)
+	const item = "/api/v1/w/ws_1/computes/main"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
+			"krishiv": providerserver.NewProtocol6WithError(provider.New("test")()),
+		},
+		Steps: []resource.TestStep{
+			{Config: config},
+			{Config: config, Destroy: true, PreConfig: func() {
+				api.mu.Lock()
+				defer api.mu.Unlock()
+				api.swapAfterGet = item
+			}},
+		},
+	})
+	if object := api.objects[item]; object == nil || object["id"] != "id_other" {
+		t.Errorf("the other compute was touched: %v", object)
 	}
 }
 

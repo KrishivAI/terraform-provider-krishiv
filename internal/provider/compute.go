@@ -174,7 +174,11 @@ func (r *compute) Read(ctx context.Context, req resource.ReadRequest, resp *reso
 	}
 	switch {
 	// An imported compute has no id in the state yet.
-	case api.NotFound(err) || err == nil && !state.ID.IsNull() && got.ID != state.ID.ValueString():
+	case api.NotFound(err):
+		resp.State.RemoveResource(ctx)
+	case err == nil && !state.ID.IsNull() && got.ID != state.ID.ValueString():
+		resp.Diagnostics.AddWarning("The compute was replaced outside Terraform", errAnother.Error()+
+			". Creating it again fails while the name is taken: import the other compute or rename this one.")
 		resp.State.RemoveResource(ctx)
 	case err != nil:
 		resp.Diagnostics.AddError("Reading the compute", err.Error())

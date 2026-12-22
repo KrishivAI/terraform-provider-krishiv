@@ -48,7 +48,7 @@ func TestPostWaitsForItsFirstAttempt(t *testing.T) {
 	var keys []string
 	c := client(t, func(w http.ResponseWriter, r *http.Request) {
 		keys = append(keys, r.Header.Get("Idempotency-Key"))
-		if len(keys) == 1 {
+		if len(keys) <= 12 {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"error":{"code":"conflict","message":"A request with this Idempotency-Key is still running."}}`))
 			return
@@ -59,8 +59,21 @@ func TestPostWaitsForItsFirstAttempt(t *testing.T) {
 	if _, err := c.Do(context.Background(), http.MethodPost, "/x", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 2 || keys[0] != keys[1] {
-		t.Fatalf("want one key on two attempts, got %q", keys)
+	if len(keys) != 13 || keys[0] != keys[12] {
+		t.Fatalf("want one key on 13 attempts, got %q", keys)
+	}
+}
+
+func TestPostStopsWaitingForItsFirstAttempt(t *testing.T) {
+	c := client(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"code":"conflict","message":"A request with this Idempotency-Key is still running."}}`))
+	})
+	api.NoRetryPause(c)
+	api.RetryFor(c, 50*time.Millisecond)
+	_, err := c.Do(context.Background(), http.MethodPost, "/x", "", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("want the 409, got %v", err)
 	}
 }
 
